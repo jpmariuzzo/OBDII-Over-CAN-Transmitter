@@ -123,5 +123,5 @@ while True:
             print(f"Absent Mode for ECU {hex(can_id)}")
     else:
         print(f"Absent ECU {hex(can_id)}")
-
+#
 
