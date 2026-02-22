@@ -1,5 +1,9 @@
+import threading
+import time
+
 import can
 import random
+import hc_ecus
 
 
 #filters = [
@@ -12,18 +16,42 @@ import random
 #]
 
 bus = can.interface.Bus(
-    channel='can0',
-    interface='socketcan',
- #   can_filters=filters,
-    bitrate=250000
+    interface='virtual',
+    channel='test'
 )
-while True:
+
+def client():
+    bus_client = can.interface.Bus(
+        interface='virtual',
+        channel='test'
+    )
+
+    msg_client = can.Message(
+        arbitration_id=0x7DF,
+        data=[0x02, 0x01, 0x21, 0x00, 0x00, 0x00, 0x00, 0x00],
+        is_extended_id=False
+    )
+    bus_client.send(msg_client)
+    #print("Tester Tx: ", msg_client)
+
+    answer = bus_client.recv(timeout=3)
+    if answer:
+        print(f"Tester Rx: {answer}")
+    else:
+        print("No answer from ECU.")
+
+
+threading.Thread(target=client, daemon=True).start()
+
+MODES_WITH_PID = {0x01, 0x02, 0x09}
+bus_ecu_open = True
+while bus_ecu_open:
     msg = bus.recv()
 
     can_id = msg.arbitration_id
     obd_len = msg.data[0]
     obd_mode = msg.data[1]
-    MODES_WITH_PID = {0x01, 0x02, 0x09}
+
     if obd_mode in MODES_WITH_PID:
         obd_pid = msg.data[2]
         obd_data = msg.data[3:obd_len+1]
@@ -31,15 +59,7 @@ while True:
         obd_pid = None
         obd_data = msg.data[2:obd_len+1]
 
-    #Random OBDII values
-    rpm_raw = 4 * random.randint(3000, 5000)
-    rpm_value_a = rpm_raw >> 8
-    rpm_value_b = rpm_raw & 0xFF
-
-    motor_temp = 40+random.randint(50, 200)
-    transmission_temp = 40+random.randint(50, 150)
-
-    def send_single_frame(bus, can_id, obd_mode, obd_pid, ecu_data):
+    def send_single_frame_PID(bus, can_id, obd_mode, obd_pid, ecu_data):
         # Single frame
         obd2_frame = [
             (1 + 1 + len(ecu_data)),  # lenght
@@ -56,7 +76,8 @@ while True:
         )
         try:
             bus.send(can_response)
-            print(f"Message sent on {bus.channel_info}")
+            print(f"Message sent on {bus.channel_info}\n")
+            print("ECU Tx: ", can_response )
         except can.CanError:
             print("Message NOT sent")
 
@@ -64,64 +85,122 @@ while True:
         # ISO-TP multi-frame
         print("ISO-TP not implemented.")
 
-    #Hardcoded OBDII ECUs
-    ECUs = {
-        0x7E0: {
-            0x01: {
-                0x0C: [rpm_value_a, rpm_value_b],
-                0x05: [motor_temp]
-            },
-            0x09: {
-                0x02: list("STLDWHVP885VEY6FM".encode("ascii")),
-                0x0A: list("Engine Control Module".encode("ascii"))
-            }
-        },
-        0x7E1:{
-            0x01:{
-                0x05: [transmission_temp]
-            },
-            0x09: {
-                0x02: list("STLDWHVP885VEY6FM".encode("ascii")),
-                0x0A: list("Transm Ctrl Module".encode("ascii"))
-            }
-        }
-    }
+    # ECU ERROR FRAME - Service not supported
+    def send_mode_not_supported(bus, can_id, obd_mode):
+        obd2_frame = [
+            (3), # Lenght
+            (0x7F), # Negative response
+            (obd_mode), # obd mode
+            (0x11), # Service not supported
+            *([0x00] * (4))
+        ]
+
+        can_response = can.Message(
+            arbitration_id=can_id + 0x08,
+            data=obd2_frame,
+            is_extended_id=False
+        )
+        try:
+            bus.send(can_response)
+            print(f"Message sent on {bus.channel_info}\n")
+            print("ECU Tx: ", can_response)
+        except can.CanError:
+            print("Message NOT sent")
+
+    #ECU ERROR FRAME - SubFunction Not Supported
+    def send_pid_not_supported(bus, can_id, obd_mode):
+        obd2_frame = [
+            (3), # Lenght
+            (0x7F), # Negative response
+            (obd_mode), # obd mode
+            (0x12), # SubFunction Not Supported
+            *([0x00] * (4))
+        ]
+
+        can_response = can.Message(
+            arbitration_id=can_id + 0x08,
+            data=obd2_frame,
+            is_extended_id=False
+        )
+        try:
+            bus.send(can_response)
+            print(f"Message sent on {bus.channel_info}\n")
+            print("ECU Tx: ", can_response)
+        except can.CanError:
+            print("Message NOT sent")
+
+    # ECU ERROR FRAME - Wrong lenght
+    def send_wrong_lenght(bus, can_id, obd_mode):
+        obd2_frame = [
+            (3), # Lenght
+            (0x7F), # Negative response
+            (obd_mode), # obd mode
+            (0x13), # Wrong lenght
+            *([0x00] * (4))
+        ]
+
+        can_response = can.Message(
+            arbitration_id=can_id + 0x08,
+            data=obd2_frame,
+            is_extended_id=False
+        )
+        try:
+            bus.send(can_response)
+            print(f"Message sent on {bus.channel_info}\n")
+            print("ECU Tx: ", can_response)
+        except can.CanError:
+            print("Message NOT sent")
+
 
     #Request for broadcast
     if can_id == 0x7DF:
-        for ecu_id in ECUs:
-            if obd_mode in ECUs.get(ecu_id, {}):
-                if obd_pid in ECUs.get(ecu_id, {}).get(obd_mode, {}):
-                    ecu_data = ECUs[ecu_id][obd_mode][obd_pid]
+        for ecu_id in hc_ecus.ECUs:
+            if obd_mode in hc_ecus.ECUs.get(ecu_id, {}):
+                if obd_pid in hc_ecus.ECUs.get(ecu_id, {}).get(obd_mode, {}):
+                    ecu_data = hc_ecus.ECUs[ecu_id][obd_mode][obd_pid]
+                    if ecu_data == None:         #If PID content is absent
+                        send_pid_not_supported(bus, can_id, obd_mode)
+                        print(f"PID {hex(obd_pid)} Not Supported for ECU {hex(ecu_id+0x08)}")
+                    else:
+                        if len(ecu_data) > 5:
+                            send_isotp_frame(bus, can_id, obd_mode, obd_pid, ecu_data)
+                            continue
+                        else:
+                            send_single_frame_PID(bus, ecu_id, obd_mode, obd_pid, ecu_data)
+
+                else:
+                    send_pid_not_supported(bus, can_id, obd_mode)
+                    print(f"PID {hex(obd_pid)} Not Supported for ECU {hex(ecu_id+0x08)}")
+
+            else:
+                send_mode_not_supported(bus, can_id, obd_mode)
+                print(f"Mode {hex(obd_mode)} not supported for ECU {hex(ecu_id+0x08)}")
+        else:
+            print(f"Absent Mode for ECU {hex(ecu_id+0x08)}")
+
+    #Request specific ECU
+    elif can_id in hc_ecus.ECUs:
+        if obd_mode in hc_ecus.ECUs.get(can_id, {}):
+            if obd_pid in hc_ecus.ECUs.get(can_id, {}).get(obd_mode, {}):
+                ecu_data = hc_ecus.ECUs[can_id][obd_mode][obd_pid]
+                if ecu_data == None:  # If PID content is absent
+                    send_pid_not_supported(bus, can_id, obd_mode)
+                    print(f"PID {hex(obd_pid)} Not Supported for ECU {hex(can_id+0x08)}")
+                else:
                     if len(ecu_data) > 5:
                         send_isotp_frame(bus, can_id, obd_mode, obd_pid, ecu_data)
                         continue
                     else:
-                        send_single_frame(bus, ecu_id, obd_mode, obd_pid, ecu_data)
-
-                else:
-                    print(f"Absent PID for ECU {hex(ecu_id)}")
-            else:
-                print(f"Absent Mode for ECU {hex(ecu_id)}")
-
-    #Request specific ECU
-    elif can_id in ECUs:
-        if obd_mode in ECUs.get(can_id, {}):
-            if obd_pid in ECUs.get(can_id, {}).get(obd_mode, {}):
-                ecu_data = ECUs[can_id][obd_mode][obd_pid]
-                if len(ecu_data) > 5:
-                    send_isotp_frame(bus, can_id, obd_mode, obd_pid, ecu_data)
-                    continue
-                else:
-                    send_single_frame(bus, can_id, obd_mode, obd_pid, ecu_data)
-
-
+                        send_single_frame_PID(bus, ecu_id, obd_mode, obd_pid, ecu_data)
 
             else:
-                print(f"Absent PID for ECU {hex(can_id)}")
+                send_pid_not_supported(bus, can_id, obd_mode)
+                print(f"PID {hex(obd_pid)} Not Supported for ECU {hex(can_id+0x08)}")
+
         else:
-            print(f"Absent Mode for ECU {hex(can_id)}")
+            send_mode_not_supported(bus, can_id, obd_mode)
+            print(f"Mode {hex(obd_mode)} not supported for ECU {hex(can_id+0x08)}")
+
     else:
-        print(f"Absent ECU {hex(can_id)}")
-#
+        print(f"Absent Mode for ECU {hex(can_id+0x08)}")
 
