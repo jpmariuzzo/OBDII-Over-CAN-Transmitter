@@ -2,8 +2,8 @@ import threading
 import time
 
 import can
-import random
 import hc_ecus
+import isotp
 
 
 #filters = [
@@ -27,8 +27,8 @@ def client():
     )
 
     msg_client = can.Message(
-        arbitration_id=0x7DF,
-        data=[0x02, 0x01, 0x21, 0x00, 0x00, 0x00, 0x00, 0x00],
+        arbitration_id=0x7E1,
+        data=[0x02, 0x03, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00],
         is_extended_id=False
     )
     bus_client.send(msg_client)
@@ -83,7 +83,34 @@ while bus_ecu_open:
 
     def send_isotp_frame(bus, can_id, obd_mode, obd_pid, ecu_data):
         # ISO-TP multi-frame
+
+
         print("ISO-TP not implemented.")
+
+    #Message for Mode 03
+    def send_mode03_frame(bus, can_id, obd_mode, ecu_data):
+        obd2_frame = [
+            (obd_mode+0x40),
+            len(ecu_data)//2,
+            *ecu_data  #ecu_data in this case is a list of DTCs in hex
+        ]
+
+        address = isotp.Address(
+            addressing_mode=isotp.AddressingMode.Normal_11bits,  # Addressing mode used on OBDII, 11 bits = 0x000
+            txid=can_id,
+            rxid=can_id + 0x08
+        )
+        stack = isotp.CanStack(
+            bus=bus,
+            address=address
+        )
+
+        stack.send(bytes(obd2_frame))
+
+        while stack.transmitting():
+            stack.process()
+            time.sleep(stack.sleep_time())
+
 
     # ECU ERROR FRAME - Service not supported
     def send_mode_not_supported(bus, can_id, obd_mode):
@@ -156,6 +183,12 @@ while bus_ecu_open:
     if can_id == 0x7DF:
         for ecu_id in hc_ecus.ECUs:
             if obd_mode in hc_ecus.ECUs.get(ecu_id, {}):
+                if obd_mode == 0x03:
+                    ecu_data = hc_ecus.ECUs[ecu_id][obd_mode]
+                    send_mode03_frame(bus, ecu_id, obd_mode, ecu_data)
+                    continue
+                else:
+                    continue
                 if obd_pid in hc_ecus.ECUs.get(ecu_id, {}).get(obd_mode, {}):
                     ecu_data = hc_ecus.ECUs[ecu_id][obd_mode][obd_pid]
                     if ecu_data == None:         #If PID content is absent
@@ -169,11 +202,11 @@ while bus_ecu_open:
                             send_single_frame_PID(bus, ecu_id, obd_mode, obd_pid, ecu_data)
 
                 else:
-                    send_pid_not_supported(bus, can_id, obd_mode)
-                    print(f"PID {hex(obd_pid)} Not Supported for ECU {hex(ecu_id+0x08)}")
+                    send_pid_not_supported(bus, ecu_id, obd_mode)
+                    print(f"PID Not Supported for ECU {hex(ecu_id+0x08)}")
 
             else:
-                send_mode_not_supported(bus, can_id, obd_mode)
+                send_mode_not_supported(bus, ecu_id, obd_mode)
                 print(f"Mode {hex(obd_mode)} not supported for ECU {hex(ecu_id+0x08)}")
         else:
             print(f"Absent Mode for ECU {hex(ecu_id+0x08)}")
@@ -181,6 +214,12 @@ while bus_ecu_open:
     #Request specific ECU
     elif can_id in hc_ecus.ECUs:
         if obd_mode in hc_ecus.ECUs.get(can_id, {}):
+            if obd_mode == 0x03:
+                ecu_data = hc_ecus.ECUs[can_id][obd_mode]
+                send_mode03_frame(bus, can_id, obd_mode, ecu_data)
+                continue
+            else:
+                continue
             if obd_pid in hc_ecus.ECUs.get(can_id, {}).get(obd_mode, {}):
                 ecu_data = hc_ecus.ECUs[can_id][obd_mode][obd_pid]
                 if ecu_data == None:  # If PID content is absent
